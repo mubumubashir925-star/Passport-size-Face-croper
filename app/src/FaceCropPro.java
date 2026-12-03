@@ -54,6 +54,9 @@ public final class FaceCropPro {
 
     private final java.util.Map<String, org.opencv.core.Rect> manualCrops = new java.util.HashMap<String, org.opencv.core.Rect>();
     private final JCheckBox trimBorders = new JCheckBox("Remove scan borders", true);
+    private final JComboBox<String> croppingMode = new JComboBox<String>(new String[]{
+        "Border Photo", "Full Body", "Smart Auto (Both)"
+    });
     private final JCheckBox multipleFaces = new JCheckBox("Extract all faces");
     private final JComboBox<String> preset = new JComboBox<String>(new String[]{"Passport portrait · 413 x 531", "ID portrait · 466 x 600", "Square headshot · 600 x 600", "Custom size"});
     private final JSpinner width = new JSpinner(new SpinnerNumberModel(466, 100, 6000, 1));
@@ -128,7 +131,19 @@ public final class FaceCropPro {
         robotToggle.addActionListener(e -> toggleRobot());
         JPanel options = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
         options.add(multipleFaces);
+        options.add(new JLabel("Cropping Mode:"));
+        croppingMode.setSelectedIndex(Math.max(0, Math.min(2, SETTINGS.getInt("croppingMode", 2))));
+        croppingMode.setToolTipText("Border Photo: trim printed borders first. Full Body: standard portrait framing. Smart Auto: detect and handle either type.");
+        options.add(croppingMode);
         options.add(trimBorders);
+        trimBorders.setToolTipText("Enable border cleanup for Border Photo and Smart Auto modes. Full Body mode keeps the original photo.");
+        croppingMode.addActionListener(e -> {
+            SETTINGS.putInt("croppingMode", croppingMode.getSelectedIndex());
+            if (!files.isEmpty()) generateCropPreviews();
+        });
+        trimBorders.addActionListener(e -> {
+            if (!files.isEmpty()) generateCropPreviews();
+        });
         options.add(new JLabel("Size:"));
         options.add(preset);
         JButton comparePresets = new JButton("See Input / Output Examples");
@@ -786,6 +801,7 @@ public final class FaceCropPro {
 
         final boolean extractAll = multipleFaces.isSelected();
         final boolean trim = trimBorders.isSelected();
+        final int selectedCropMode = croppingMode.getSelectedIndex();
         final java.util.Map<String, org.opencv.core.Rect> overrides = new java.util.HashMap<String, org.opencv.core.Rect>(manualCrops);
         final java.util.Map<String, File> prepared = new java.util.HashMap<String, File>(previewFiles);
         if (previewModel.size() < files.size()) {
@@ -834,12 +850,11 @@ public final class FaceCropPro {
                             image = Imgcodecs.imread(name);
                             if (image.empty()) throw new IllegalArgumentException("Cannot read image");
                             if (preparedPreview == null && !extractAll && !overrides.containsKey(name)) {
-                                cropped = trim
-                                    ? engine.cropAutoOrientedWithScanTrim(image, outputWidth, outputHeight)
-                                    : engine.cropAutoOriented(image, outputWidth, outputHeight);
+                                cropped = engine.cropForMode(image, outputWidth, outputHeight,
+                                    selectedCropMode, trim);
                             }
                             if (preparedPreview == null && cropped == null && trim &&
-                                !overrides.containsKey(name)) {
+                                selectedCropMode != 1 && !overrides.containsKey(name)) {
                                 Mat rectified = PerspectivePhotoTrim.trim(image);
                                 try {
                                     Mat clean = PhotoBorderTrim.trim(rectified);
@@ -980,6 +995,7 @@ public final class FaceCropPro {
         final int outW=((Number)width.getValue()).intValue();
         final int outH=((Number)height.getValue()).intValue();
         final boolean trim=trimBorders.isSelected();
+        final int selectedCropMode=croppingMode.getSelectedIndex();
         previewModel.clear();
         previewFiles.clear();
         previewIcons.clear();
@@ -1000,9 +1016,8 @@ public final class FaceCropPro {
                     Mat image=Imgcodecs.imread(path), crop=null;
                     try {
                         if(image.empty()) { publish(path); continue; }
-                        // Use the same scan-aware crop in preview and final export.
-                        crop = trim ? engine.cropAutoOrientedWithScanTrim(image,outW,outH)
-                                    : engine.cropAutoOriented(image,outW,outH);
+                        // Preview and final export share the exact same selected crop mode.
+                        crop = engine.cropForMode(image,outW,outH,selectedCropMode,trim);
                         if(crop==null || crop.empty()) { publish(path); continue; }
                         File target=new File(previewDirectory,String.format("%06d.jpg",i));
                         if(Imgcodecs.imwrite(target.getAbsolutePath(),crop)) {
