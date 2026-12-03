@@ -76,61 +76,61 @@ public final class FaceCropEngine {
         } finally { region.release(); gray.release(); found.release(); }
     }
 
-    /** Deskew around face center, then crop with conservative headroom. */
+    /** Deskew around face center, then crop using the selected portrait framing. */
     public Mat cropAligned(Mat source, Rect face, int outW, int outH) {
+        return cropAligned(source, face, outW, outH, false);
+    }
+    private Mat cropAligned(Mat source, Rect face, int outW, int outH, boolean legacyV024) {
         double angle = eyeAngle(source, face);
-        if (Math.abs(angle) < 1.0) return crop(source, face, outW, outH);
+        if (Math.abs(angle) < 1.0) return crop(source, face, outW, outH, legacyV024);
         Point center = new Point(face.x + face.width / 2.0, face.y + face.height / 2.0);
         Mat transform = Imgproc.getRotationMatrix2D(center, angle, 1.0);
         Mat rotated = new Mat();
         try {
             Imgproc.warpAffine(source, rotated, transform, source.size(),
                 Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE, new Scalar(255, 255, 255));
-            return crop(rotated, face, outW, outH);
+            return crop(rotated, face, outW, outH, legacyV024);
         } finally { transform.release(); rotated.release(); }
     }
 
-    /** Calculates a bounded crop with target ratio, headroom and shoulder room. */
+    /** Calculates a bounded crop with the current portrait framing. */
     public static Rect cropRect(Rect face, int imageW, int imageH, double ratio) {
+        return cropRect(face, imageW, imageH, ratio, false);
+    }
+
+    /** v0.2.4 framing is kept intact for Full Body / Portrait mode. */
+    private static Rect cropRect(Rect face, int imageW, int imageH, double ratio, boolean legacyV024) {
         if (face == null || imageW <= 0 || imageH <= 0 || ratio <= 0)
             throw new IllegalArgumentException("Invalid crop inputs");
-        // Use a wider safety frame around the detected face. Haar face boxes do not
-        // include hats, hair volume or the full shoulders, so face-only tight crops
-        // can cut off headwear and produce an overly zoomed portrait.
         double centerX = face.x + face.width * 0.5;
-
-        // Keep the established Face Crop Pro portrait framing. This was the
-        // better-tested basic algorithm before scan-border handling was added.
-        // Headwear protection and shoulder room are retained without the later
-        // over-expanded crop that made faces look too small in passport previews.
-        // Balanced headroom: retain room for hair/caps while avoiding the
-        // excessive empty background seen in full-body source photographs.
-        // Keep enough lower framing for shoulders in standard ID portraits.
-        double desiredTop = face.y - face.height * 0.68;
-        double desiredHeight = face.height * 3.35;
+        double desiredTop = face.y - face.height * (legacyV024 ? 0.62 : 0.68);
+        double desiredHeight = face.height * (legacyV024 ? 2.70 : 3.35);
         double desiredWidth = desiredHeight * ratio;
-        if (desiredWidth < face.width * 1.45) {
-            desiredWidth = face.width * 1.45;
+        double minimumWidthFactor = legacyV024 ? 1.40 : 1.45;
+        double minimumWidthThreshold = legacyV024 ? 1.55 : 1.45;
+        if (desiredWidth < face.width * minimumWidthThreshold) {
+            desiredWidth = face.width * minimumWidthFactor;
             desiredHeight = desiredWidth / ratio;
         }
-        // Fit a ratio-preserving rectangle inside the source without stretching faces.
         double fit = Math.min(1.0, Math.min(imageW / desiredWidth, imageH / desiredHeight));
         int iw = Math.max(1, Math.min(imageW, (int)Math.floor(desiredWidth * fit)));
         int ih = Math.max(1, Math.min(imageH, (int)Math.floor(iw / ratio)));
-        // Reconcile integer rounding with image height, retaining target aspect ratio.
         if (ih > imageH) {
             ih = imageH;
             iw = Math.max(1, Math.min(imageW, (int)Math.floor(ih * ratio)));
         }
         int ix = (int)Math.round(Math.max(0, Math.min(imageW - iw, centerX - iw / 2.0)));
         int iy = (int)Math.round(Math.max(0, Math.min(imageH - ih, desiredTop)));
-        // If the detected face is close to the top edge, prioritize keeping the scalp.
-        if (face.y < face.height * 0.48) iy = 0;
+        if (!legacyV024 && face.y < face.height * 0.48) iy = 0;
         return new Rect(ix, iy, iw, ih);
     }
+
     public static Mat crop(Mat image, Rect face, int outW, int outH) {
+        return crop(image, face, outW, outH, false);
+    }
+    private static Mat crop(Mat image, Rect face, int outW, int outH, boolean legacyV024) {
         if (outW < 1 || outH < 1) throw new IllegalArgumentException("Invalid output size");
-        Rect bounds = cropRect(face, image.cols(), image.rows(), (double)outW/outH);
+        Rect bounds = cropRect(face, image.cols(), image.rows(), (double)outW/outH, legacyV024);
         Mat region = new Mat(image, bounds);
         Mat output = new Mat();
         try { Imgproc.resize(region, output, new Size(outW,outH), 0, 0,
@@ -176,14 +176,16 @@ public final class FaceCropEngine {
     }
 
     public Mat cropAutoOriented(Mat source, int outW, int outH) {
+        return cropAutoOriented(source, outW, outH, false);
+    }
+    private Mat cropAutoOriented(Mat source, int outW, int outH, boolean legacyV024) {
         int rotation=detectBestRotation(source);
         if(rotation == -1) {
-            // An upright face may still be detected; keep the original fallback.
             java.util.List<Rect> faces=detect(source);
             if(faces.isEmpty()) return null;
             Rect best=faces.get(0);
             for(Rect face:faces) if(face.area()>best.area()) best=face;
-            return cropAligned(source,best,outW,outH);
+            return cropAligned(source,best,outW,outH,legacyV024);
         }
         Mat oriented=new Mat();
         try {
@@ -192,7 +194,7 @@ public final class FaceCropEngine {
             if(faces.isEmpty()) return null;
             Rect best=faces.get(0);
             for(Rect face:faces) if(face.area()>best.area()) best=face;
-            return cropAligned(oriented,best,outW,outH);
+            return cropAligned(oriented,best,outW,outH,legacyV024);
         } finally {oriented.release();}
     }
 
@@ -224,7 +226,8 @@ public final class FaceCropEngine {
     /** Shared entry point for the three UI cropping modes. */
     public Mat cropForMode(Mat source, int outW, int outH, int mode, boolean trimEnabled) {
         // 0 = Border Photo, 1 = Full Body, 2 = Smart Auto (Both).
-        if (!trimEnabled || mode == 1) return cropAutoOriented(source, outW, outH);
+        if (mode == 1) return cropAutoOriented(source, outW, outH, true);
+        if (!trimEnabled) return cropAutoOriented(source, outW, outH);
         if (mode == 0) return cropAutoOrientedWithBorderTrim(source, outW, outH);
         return cropAutoOrientedWithScanTrim(source, outW, outH);
     }
