@@ -103,8 +103,11 @@ public final class FaceCropEngine {
         // better-tested basic algorithm before scan-border handling was added.
         // Headwear protection and shoulder room are retained without the later
         // over-expanded crop that made faces look too small in passport previews.
-        double desiredTop = face.y - face.height * 0.95;
-        double desiredHeight = face.height * 3.50;
+        // Balanced headroom: retain room for hair/caps while avoiding the
+        // excessive empty background seen in full-body source photographs.
+        // Keep enough lower framing for shoulders in standard ID portraits.
+        double desiredTop = face.y - face.height * 0.68;
+        double desiredHeight = face.height * 3.35;
         double desiredWidth = desiredHeight * ratio;
         if (desiredWidth < face.width * 1.45) {
             desiredWidth = face.width * 1.45;
