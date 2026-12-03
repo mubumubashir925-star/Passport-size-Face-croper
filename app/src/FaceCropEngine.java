@@ -223,10 +223,34 @@ public final class FaceCropEngine {
         }
     }
 
+    /**
+     * Reproduce the v0.2.4 Full Body pipeline exactly:
+     * optional perspective/border trim, normal face detection on that image,
+     * eye-line deskew, then the original v0.2.4 crop rectangle.
+     * Deliberately does not use the newer quarter-turn auto-orientation path.
+     */
+    private Mat cropFullBodyV024(Mat source, int outW, int outH, boolean trimEnabled) {
+        Mat rectified = null, cleaned = null;
+        Mat working = source;
+        try {
+            if (trimEnabled) {
+                rectified = PerspectivePhotoTrim.trim(source);
+                cleaned = PhotoBorderTrim.trim(rectified);
+                if (cleaned != null && !cleaned.empty()) working = cleaned;
+            }
+            java.util.List<Rect> faces = detect(working);
+            if (faces.isEmpty()) return null;
+            return cropAligned(working, faces.get(0), outW, outH, true);
+        } finally {
+            if (cleaned != null) cleaned.release();
+            if (rectified != null) rectified.release();
+        }
+    }
+
     /** Shared entry point for the three UI cropping modes. */
     public Mat cropForMode(Mat source, int outW, int outH, int mode, boolean trimEnabled) {
-        // 0 = Border Photo, 1 = Full Body, 2 = Smart Auto (Both).
-        if (mode == 1) return cropAutoOriented(source, outW, outH, true);
+        // 0 = Border Photo, 1 = Full Body (exact v0.2.4 pipeline), 2 = Smart Auto (Both).
+        if (mode == 1) return cropFullBodyV024(source, outW, outH, trimEnabled);
         if (!trimEnabled) return cropAutoOriented(source, outW, outH);
         if (mode == 0) return cropAutoOrientedWithBorderTrim(source, outW, outH);
         return cropAutoOrientedWithScanTrim(source, outW, outH);
