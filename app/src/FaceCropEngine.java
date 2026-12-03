@@ -99,13 +99,12 @@ public final class FaceCropEngine {
         // can cut off headwear and produce an overly zoomed portrait.
         double centerX = face.x + face.width * 0.5;
 
-        // Smart portrait framing: Haar face boxes usually start below the hairline
-        // and do not include caps, hijabs or the shoulders. Give the crop more
-        // vertical room than a face-only crop, while keeping the selected preset ratio.
-        // The larger top allowance protects headwear; the extra lower room includes
-        // more shoulders/chest for a natural ID portrait instead of a tight face zoom.
-        double desiredTop = face.y - face.height * 0.90;
-        double desiredHeight = face.height * 4.00;
+        // Keep the established Face Crop Pro portrait framing. This was the
+        // better-tested basic algorithm before scan-border handling was added.
+        // Headwear protection and shoulder room are retained without the later
+        // over-expanded crop that made faces look too small in passport previews.
+        double desiredTop = face.y - face.height * 0.95;
+        double desiredHeight = face.height * 3.50;
         double desiredWidth = desiredHeight * ratio;
         if (desiredWidth < face.width * 1.45) {
             desiredWidth = face.width * 1.45;
@@ -192,6 +191,39 @@ public final class FaceCropEngine {
             for(Rect face:faces) if(face.area()>best.area()) best=face;
             return cropAligned(oriented,best,outW,outH);
         } finally {oriented.release();}
+    }
+
+    /**
+     * Explicit border-photo mode: rectify and trim the printed/scan border first,
+     * then run the same face framing used by the standard portrait algorithm.
+     * If trimming would discard too much of the source or hides the face, safely
+     * fall back to the untouched original photo.
+     */
+    public Mat cropAutoOrientedWithBorderTrim(Mat source, int outW, int outH) {
+        Mat straight = null, cleaned = null;
+        try {
+            straight = PerspectivePhotoTrim.trim(source);
+            cleaned = PhotoBorderTrim.trim(straight);
+            boolean safeSize = cleaned.cols() >= source.cols() * .58 &&
+                cleaned.rows() >= source.rows() * .58;
+            if (safeSize && !detect(cleaned).isEmpty()) {
+                Mat candidate = cropAutoOriented(cleaned, outW, outH);
+                if (candidate != null && !candidate.empty()) return candidate;
+                if (candidate != null) candidate.release();
+            }
+            return cropAutoOriented(source, outW, outH);
+        } finally {
+            if (cleaned != null) cleaned.release();
+            if (straight != null) straight.release();
+        }
+    }
+
+    /** Shared entry point for the three UI cropping modes. */
+    public Mat cropForMode(Mat source, int outW, int outH, int mode, boolean trimEnabled) {
+        // 0 = Border Photo, 1 = Full Body, 2 = Smart Auto (Both).
+        if (!trimEnabled || mode == 1) return cropAutoOriented(source, outW, outH);
+        if (mode == 0) return cropAutoOrientedWithBorderTrim(source, outW, outH);
+        return cropAutoOrientedWithScanTrim(source, outW, outH);
     }
 
     /**
